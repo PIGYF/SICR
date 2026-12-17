@@ -1,0 +1,26 @@
+name: Deploy SICR Platform to OMM Intranet Server
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-omm-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: [self-hosted, linux, x64, omm]
+    env:
+      APP_NAME: sicr
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Deploy and verify health on OMM server
+        run: |
+          /usr/local/bin/deploy-app "$APP_NAME" \
+            --source-dir "$GITHUB_WORKSPACE" \
+            --commit "$GITHUB_SHA" \
+            --trigger "github-actions"
