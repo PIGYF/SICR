@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react'
 import { apiGet, apiPost, apiPut } from '../api'
 import { CoverageBadge, PriorityBadge, StageBadge, StatusStatementBadge } from '../components/Badges'
+import { CrDocModal } from '../components/CrDocModal'
 import type { MeUser, SicrDetail } from '../types'
 
 interface Props {
@@ -57,6 +58,9 @@ export function SicrDetailPage({ sicrId, me, onBack, onSelectSicr, notify }: Pro
   const [t2Form, setT2Form] = useState({ nc: '', name: '', used_in: '', t2_supplier: '' })
   const [showClose, setShowClose] = useState(false)
   const [closeReason, setCloseReason] = useState('')
+  const [showCrDoc, setShowCrDoc] = useState(false)
+  const [ecoBatchPlan, setEcoBatchPlan] = useState('')
+  const [ecoBatchAct, setEcoBatchAct] = useState('')
 
   async function load() {
     setLoading(true)
@@ -96,6 +100,8 @@ export function SicrDetailPage({ sicrId, me, onBack, onSelectSicr, notify }: Pro
           apqp_po: p.apqp_po || '',
           new_lt: p.new_lt !== null && p.new_lt !== undefined ? String(p.new_lt) : '',
           ecn: p.ecn || '',
+          cut_plan: p.cut_plan || '',
+          cut_act: p.cut_act || '',
         }
       }
       setPartDraft(pd)
@@ -440,9 +446,12 @@ export function SicrDetailPage({ sicrId, me, onBack, onSelectSicr, notify }: Pro
               </div>
             </div>
             {perms.functions.coord && (
-              <div style={{ marginTop: 10 }}>
+              <div style={{ marginTop: 10, display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                 <button className="btn btn-primary btn-sm" disabled={saving} onClick={() => saveSection('coord', ['rfs', 'crs'], [])}>
                   Save Coordinator Fields
+                </button>
+                <button className="btn btn-sm" onClick={() => setShowCrDoc(true)}>
+                  Upload CR Document (.docx) &amp; AI Check
                 </button>
               </div>
             )}
@@ -896,47 +905,84 @@ export function SicrDetailPage({ sicrId, me, onBack, onSelectSicr, notify }: Pro
         )}
       </div>
 
-      {/* 8. ECO — Cut-in */}
+      {/* 8. ECO — Per-12NC Cut-in (P1-6) */}
       <div className="sec-card">
-        {secHeader('eco', '8. ECO — Production Cut-in (Stage 2)', '#2e90fa')}
+        {secHeader('eco', '8. ECO — Per-12NC Production Cut-in (Stage 2)', '#2e90fa')}
         {openSecs.eco && (
           <div className="sec-body">
-            <div className="grid-3">
-              <div>
-                <label className="field-label">Cut-in Plan</label>
-                <input
-                  type="date"
-                  style={{ width: '100%' }}
-                  disabled={!perms.functions.eco}
-                  value={childDraft.cut_plan || ''}
-                  onChange={(e) => setChildDraft({ ...childDraft, cut_plan: e.target.value })}
-                />
+            {perms.functions.eco && data.parts.length > 0 && (
+              <div className="toolbar" style={{ marginBottom: 8 }}>
+                <span className="muted" style={{ fontSize: 12 }}>Batch fill all 12NCs:</span>
+                <input type="date" value={ecoBatchPlan} onChange={(e) => setEcoBatchPlan(e.target.value)} />
+                <button className="btn btn-sm" disabled={!ecoBatchPlan} onClick={() => bulkSetField(data.parts.map((p) => p.id), 'cut_plan', ecoBatchPlan)}>
+                  Fill Plan
+                </button>
+                <input type="date" value={ecoBatchAct} onChange={(e) => setEcoBatchAct(e.target.value)} />
+                <button className="btn btn-sm" disabled={!ecoBatchAct} onClick={() => bulkSetField(data.parts.map((p) => p.id), 'cut_act', ecoBatchAct)}>
+                  Fill Actual
+                </button>
               </div>
-              <div>
-                <label className="field-label">Cut-in Actual</label>
-                <input
-                  type="date"
-                  style={{ width: '100%' }}
-                  disabled={!perms.functions.eco}
-                  value={childDraft.cut_act || ''}
-                  onChange={(e) => setChildDraft({ ...childDraft, cut_act: e.target.value })}
-                />
-              </div>
-              <div>
-                <label className="field-label">Reason (required if changing existing Cut-in Plan)</label>
+            )}
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>12NC</th>
+                  <th>Line-down</th>
+                  <th>Cut-in Plan</th>
+                  <th>Cut-in Actual (closes ②)</th>
+                  <th>Effective Cut-in &amp; Gap</th>
+                  <th>Close Status</th>
+                </tr>
+              </thead>
+              <tbody>
+                {data.parts.map((p) => {
+                  const d = partDraft[String(p.id)] || {}
+                  const dis = !perms.functions.eco
+                  return (
+                    <tr key={p.id} className={p.gap ? 'row-danger' : ''}>
+                      <td className="mono">{p.nc}</td>
+                      <td className="mono">{p.line_down || '—'}</td>
+                      <td>
+                        <input
+                          type="date"
+                          disabled={dis}
+                          value={d.cut_plan || ''}
+                          onChange={(e) => setPartField(p.id, 'cut_plan', e.target.value)}
+                        />
+                      </td>
+                      <td>
+                        <input
+                          type="date"
+                          disabled={dis}
+                          value={d.cut_act || ''}
+                          onChange={(e) => setPartField(p.id, 'cut_act', e.target.value)}
+                        />
+                      </td>
+                      <td className="mono" style={{ fontSize: 11.5 }}>
+                        {p.cut_in?.d || '—'} {p.cut_in?.t ? `(${p.cut_in.t})` : ''}
+                        {p.gap && <span className="badge b-red" style={{ marginLeft: 6 }}>GAP</span>}
+                      </td>
+                      <td>
+                        <span className={`badge ${p.close.ok ? 'b-green' : 'b-gray'}`}>
+                          {p.close.ok ? p.close.reason : 'Open'}
+                        </span>
+                      </td>
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </table>
+            {perms.functions.eco && (
+              <div className="toolbar" style={{ marginTop: 10, marginBottom: 0 }}>
                 <input
                   type="text"
-                  style={{ width: '100%' }}
-                  disabled={!perms.functions.eco}
+                  style={{ width: 320 }}
                   value={reasons.eco || ''}
                   onChange={(e) => setReasons({ ...reasons, eco: e.target.value })}
+                  placeholder="Reason (required if changing existing Cut-in Plan)"
                 />
-              </div>
-            </div>
-            {perms.functions.eco && (
-              <div style={{ marginTop: 10 }}>
-                <button className="btn btn-primary btn-sm" disabled={saving} onClick={() => saveSection('eco', ['cut_plan', 'cut_act'], [])}>
-                  Save ECO Cut-in
+                <button className="btn btn-primary btn-sm" disabled={saving} onClick={() => saveSection('eco', [], ['cut_plan', 'cut_act'])}>
+                  Save ECO Cut-in (Per 12NC)
                 </button>
               </div>
             )}
@@ -1116,6 +1162,17 @@ export function SicrDetailPage({ sicrId, me, onBack, onSelectSicr, notify }: Pro
             </div>
           </div>
         </div>
+      )}
+
+      {showCrDoc && (
+        <CrDocModal
+          initialCrId={data.crs[0] || ''}
+          initialSicrId={data.id}
+          canEditConfirm={perms.functions.coord}
+          onClose={() => setShowCrDoc(false)}
+          onChanged={() => void load()}
+          notify={notify}
+        />
       )}
     </div>
   )

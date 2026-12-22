@@ -22,12 +22,14 @@ from app.importers.utils import (
 from app.models import (
     CrItem,
     EolMapping,
+    ImportBatch,
     ImportLog,
     LtbItem,
     OwnerRule,
     SicrChild,
     SicrPart,
 )
+import uuid
 
 
 def _cell(row: tuple[Any, ...], idx: int | None) -> Any:
@@ -105,8 +107,10 @@ def import_sicr_workbook(
     replace_existing: bool = False,
 ) -> dict[str, Any]:
     wb = openpyxl.load_workbook(io.BytesIO(content), read_only=True, data_only=True)
+    batch_id = f"sicr_{now_str().replace('-', '').replace(':', '').replace(' ', '_')}_{uuid.uuid4().hex[:6]}"
     warnings: list[str] = []
     stats = {
+        "batch_id": batch_id,
         "sicr_children": 0,
         "sicr_parts": 0,
         "eol_mappings": 0,
@@ -166,7 +170,7 @@ def import_sicr_workbook(
                 crs = [c.upper() for c in crs]
                 for cr_id in crs:
                     if cr_id not in existing_cr_ids:
-                        db.add(CrItem(id=cr_id, wc_desc="", wc_status="", ncs_wc_json=[], nodes_json={}))
+                        db.add(CrItem(id=cr_id, wc_desc="", wc_status="", ncs_wc_json=[], nodes_json={}, import_batch_id=batch_id))
                         existing_cr_ids.add(cr_id)
                         stats["crs_discovered"] += 1
 
@@ -233,6 +237,7 @@ def import_sicr_workbook(
                     ltb_status=clean_raw_optional(_cell(row, _pick_col(hmap, "ltb_status"))),
                     sps_buy_part_number=svc_bp,
                     status_statement=normalize_status_statement(clean_str(_cell(row, _pick_col(hmap, "status_statement")))),
+                    import_batch_id=batch_id,
                 )
                 db.add(child)
                 existing_ids.add(child_id)
@@ -272,6 +277,9 @@ def import_sicr_workbook(
                             apqp_done=apqp_done,
                             ltb_flag=ltb_flag,
                             ltb_due=ltb_due,
+                            # P1-6: seed per-12NC cut-in dates from 03_Open_SICR_List row
+                            cut_plan=child.cut_plan,
+                            cut_act=child.cut_act,
                         )
                     )
                     stats["sicr_parts"] += 1
@@ -313,6 +321,7 @@ def import_sicr_workbook(
                         supp_stock=clean_float(_cell(row, _pick_col(hmap05, "supplier stock"))),
                         updated_date=clean_date(_cell(row, _pick_col(hmap05, "updating date"))),
                         source="05 sheet",
+                        import_batch_id=batch_id,
                     )
                 )
                 stats["eol_mappings"] += 1
@@ -376,7 +385,7 @@ def import_sicr_workbook(
                 }
 
                 if existing is None:
-                    db.add(LtbItem(dedup_key=dedup_key, **fields))
+                    db.add(LtbItem(dedup_key=dedup_key, import_batch_id=batch_id, **fields))
                 else:
                     # Update tracker metrics while STRICTLY preserving baseline_qty / baseline_date!
                     for k, v in fields.items():
@@ -438,6 +447,17 @@ def import_sicr_workbook(
         log.imported_by = user.display_name
         log.imported_at = ts
 
-    log_change(db, user, "import", "sicr_excel", "", f"{filename} ({stats['sicr_children']} SICRs, {stats['ltb_upserted']} LTB)")
+    db.add(
+        ImportBatch(
+            batch_id=batch_id,
+            kind="sicr_excel",
+            filename=filename,
+            row_count=total_rows,
+            stats_json=stats,
+            imported_by=user.display_name,
+            imported_at=ts,
+        )
+    )
+    log_change(db, user, "import", "sicr_excel", "", f"{filename} [{batch_id}] ({stats['sicr_children']} SICRs, {stats['ltb_upserted']} LTB)")
     db.commit()
-    return {"stats": stats, "warnings": warnings[:100], "warning_count": len(warnings)}
+    return {"batch_id": batch_id, "stats": stats, "warnings": warnings[:100], "warning_count": len(warnings)}

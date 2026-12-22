@@ -34,6 +34,8 @@ from app.domain.status_engine import (
     ordered_parts,
     part_close_status,
     part_cr_status,
+    part_cut_in,
+    part_gap,
     part_impacted,
     part_line_down,
     part_missing,
@@ -45,7 +47,7 @@ from app.domain.status_engine import (
     used_in_list,
     build_nc_to_crs,
 )
-from app.models import ApqpGroup, ChangeLog, CrItem, ParentStatus, SicrChild, SicrPart
+from app.models import ApqpGroup, ChangeLog, CrDocument, CrDocumentCheck, CrItem, ParentStatus, SicrChild, SicrPart
 from app.routers.csv_utils import csv_response
 
 router = APIRouter(prefix="/api", tags=["sicr"])
@@ -74,6 +76,35 @@ def _load_context(db: Session, include_closed: bool = False):
     return children, all_children, open_children, t2_ncs, apqp_group_map, nc_to_crs, ps_by_parent
 
 
+def _build_cr_doc_coverage_map(db: Session) -> dict[str, dict[str, Any]]:
+    docs = list(db.scalars(select(CrDocument).where(CrDocument.is_current.is_(True))).all())
+    if not docs:
+        return {}
+    doc_ids = [d.id for d in docs]
+    checks = list(db.scalars(select(CrDocumentCheck).where(CrDocumentCheck.document_id.in_(doc_ids))).all())
+    checks_by_doc: dict[int, list[CrDocumentCheck]] = {}
+    for ch in checks:
+        checks_by_doc.setdefault(ch.document_id, []).append(ch)
+    out: dict[str, dict[str, Any]] = {}
+    for d in docs:
+        dcs = checks_by_doc.get(d.id, [])
+        sicr_side = [c for c in dcs if c.source_side in ("sicr", "both")]
+        covered = sum(1 for c in sicr_side if c.compare_status == "affected" or c.confirm_status in ("confirmed", "not_needed"))
+        missing = sum(1 for c in sicr_side if c.compare_status == "missing" and c.confirm_status == "pending")
+        mentioned = sum(1 for c in sicr_side if c.compare_status == "mentioned" and c.confirm_status == "pending")
+        out[d.cr_id] = {
+            "cr_id": d.cr_id,
+            "doc_uploaded": True,
+            "version": d.version,
+            "ai_status": d.ai_status,
+            "covered": covered,
+            "total": len(sicr_side),
+            "missing": missing,
+            "mentioned": mentioned,
+        }
+    return out
+
+
 def _build_parent_rows(
     children: list[SicrChild],
     t2_ncs: set[str],
@@ -81,6 +112,7 @@ def _build_parent_rows(
     nc_to_crs: dict[str, list[str]],
     ps_by_parent: dict[str, list[ParentStatus]],
     today: date,
+    cr_doc_cov: dict[str, dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     by_parent: dict[str, list[SicrChild]] = {}
     for c in children:
@@ -191,6 +223,19 @@ def _build_parent_rows(
                     }
                 )
 
+        all_cr_ids = list(
+            dict.fromkeys(
+                [*(cid for c in cs for cid in (c.crs_json or [])), *(cid for cr_lbl in redesign_summary["crs"] for cid in cr_lbl.split("+") if cid)]
+            )
+        )
+        cr_doc_status = [
+            (cr_doc_cov or {}).get(
+                cid,
+                {"cr_id": cid, "doc_uploaded": False, "covered": 0, "total": 0, "missing": 0, "mentioned": 0},
+            )
+            for cid in all_cr_ids
+        ]
+
         groups.append(
             {
                 "uid": uid,
@@ -206,6 +251,7 @@ def _build_parent_rows(
                 "coverage": coverage_bucket(best_ld, today),
                 "has_gap": has_gap,
                 "redesign": redesign_summary,
+                "cr_doc_status": cr_doc_status,
                 "apqp": apqp_summary,
                 "cut_in": cut_summary,
                 "children": child_rows,
@@ -273,7 +319,8 @@ def get_key_view(
 ):
     today = date.today()
     children, _, _, t2_ncs, apqp_group_map, nc_to_crs, ps_by_parent = _load_context(db, include_closed=include_closed)
-    all_groups = _build_parent_rows(children, t2_ncs, apqp_group_map, nc_to_crs, ps_by_parent, today)
+    cr_doc_cov = _build_cr_doc_coverage_map(db)
+    all_groups = _build_parent_rows(children, t2_ncs, apqp_group_map, nc_to_crs, ps_by_parent, today, cr_doc_cov)
 
     kpis = {
         "open_parents": len(all_groups),
@@ -391,6 +438,8 @@ def get_sicr_detail(
             ready_count += 1
         pm = part_missing(child, p, t2_ncs, apqp_group_map)
         pld, pld_site = part_line_down(p)
+        pci = part_cut_in(child, p, t2_ncs, apqp_group_map)
+        pgap = part_gap(child, p, t2_ncs, apqp_group_map)
         t2_parents = [x.nc for x in t2_parents_of(child, p, t2_ncs)]
         parts_out.append(
             {
@@ -420,6 +469,10 @@ def get_sicr_detail(
                 "new_nc": p.new_nc,
                 "new_lt": p.new_lt,
                 "ecn": p.ecn,
+                "cut_plan": p.cut_plan,
+                "cut_act": p.cut_act,
+                "cut_in": pci,
+                "gap": pgap,
                 "ltb": {"flag": p.ltb_flag, "qty": p.ltb_qty, "due": p.ltb_due},
                 "effective": {
                     "redesign": eff.redesign,
@@ -566,6 +619,7 @@ ALLOWED_FUNC_PART_FIELDS: dict[str, set[str]] = {
     "sqe": {"apqp", "apqp_ref", "apqp_plan", "apqp_done"},
     "sqe2": {"apqp", "apqp_plan", "apqp_done", "apqp_po"},
     "ppm": {"new_lt", "ecn"},
+    "eco": {"cut_plan", "cut_act"},
 }
 
 PLAN_FIELDS = {"s1_plan", "cut_plan", "apqp_plan"}
@@ -669,6 +723,14 @@ def save_sicr_section(
             if op.tier != "T2":
                 op.tier = "T2"
                 op.apqp_ref = None
+
+    # P1-6: Keep child-level cut_plan / cut_act synced as latest across impacted 12NCs for display compatibility
+    if func_key == "eco" and payload.parts:
+        plans = sorted(p.cut_plan for p in child.parts if p.cut_plan)
+        acts = sorted(p.cut_act for p in child.parts if p.cut_act)
+        all_impacted_done = all(not part_impacted(p) or bool(p.cut_act) for p in child.parts)
+        child.cut_plan = plans[-1] if plans else child.cut_plan
+        child.cut_act = acts[-1] if (all_impacted_done and acts) else None
 
     db.commit()
     return {"saved": len(changes)}

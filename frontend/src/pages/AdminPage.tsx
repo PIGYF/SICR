@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react'
 import { apiGet, apiPost, apiPut, apiUrl } from '../api'
+import { DataMaintenancePanel } from '../components/DataMaintenancePanel'
 
 interface AdminUser {
   id: number
@@ -37,7 +38,7 @@ interface Props {
 }
 
 export function AdminPage({ notify }: Props) {
-  const [tab, setTab] = useState<'users' | 'audit'>('users')
+  const [tab, setTab] = useState<'users' | 'audit' | 'maint'>('users')
   const [usersData, setUsersData] = useState<UsersResp | null>(null)
   const [logs, setLogs] = useState<ChangeLogRow[]>([])
   const [editing, setEditing] = useState<AdminUser | null>(null)
@@ -138,6 +139,11 @@ export function AdminPage({ notify }: Props) {
         <button className={`btn btn-sm ${tab === 'audit' ? 'btn-primary' : ''}`} onClick={() => setTab('audit')}>
           QMS Audit Change Log ({logs.length})
         </button>
+        {usersData?.is_admin && (
+          <button className={`btn btn-sm ${tab === 'maint' ? 'btn-primary' : ''}`} onClick={() => setTab('maint')}>
+            Data Maintenance
+          </button>
+        )}
         <div style={{ flex: 1 }} />
         {tab === 'users' && usersData?.is_admin && (
           <button className="btn btn-sm btn-primary" onClick={() => setShowAdd(true)}>
@@ -151,7 +157,9 @@ export function AdminPage({ notify }: Props) {
         )}
       </div>
 
-      {tab === 'users' ? (
+      {tab === 'maint' ? (
+        <DataMaintenancePanel isAdmin={!!usersData?.is_admin} notify={notify} />
+      ) : tab === 'users' ? (
         <div>
           <div className="alert alert-info">
             <strong>SSO Access Policy:</strong> First-time SSO users are automatically created with read-only <strong>Viewer</strong> access. Admins (<code>feng.feng@philips.com</code>, <code>yufeng.zhu@philips.com</code>) can assign multi-function roles and tracker owner-name aliases here or pre-provision users before their first login.

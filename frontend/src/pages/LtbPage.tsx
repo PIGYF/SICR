@@ -8,6 +8,15 @@ interface LtbMonth {
   remaining: number | null
 }
 
+interface LtbBaselineHist {
+  id: number
+  baseline_qty: number | null
+  baseline_date: string | null
+  note: string
+  updated_by: string
+  updated_at: string
+}
+
 interface LtbRow {
   id: number
   sicr: string
@@ -25,6 +34,9 @@ interface LtbRow {
   baseline_qty: number | null
   baseline_date: string | null
   baseline_is_manual: boolean
+  baseline_history?: LtbBaselineHist[]
+  reported_qty?: number | null
+  reported_vs_calc_diff?: number | null
   consumed: number
   remaining: number | null
   avg_3m: number
@@ -107,7 +119,7 @@ export function LtbPage({ notify }: Props) {
   const [data, setData] = useState<LtbResp | null>(null)
   const [q, setQ] = useState('')
   const [expanded, setExpanded] = useState<Record<number, boolean>>({})
-  const [drafts, setDrafts] = useState<Record<number, { qty: string; date: string }>>({})
+  const [drafts, setDrafts] = useState<Record<number, { qty: string; date: string; note: string }>>({})
   const [saving, setSaving] = useState(false)
 
   async function load() {
@@ -115,11 +127,12 @@ export function LtbPage({ notify }: Props) {
       const qs = q.trim() ? `?q=${encodeURIComponent(q.trim())}` : ''
       const res = await apiGet<LtbResp>(`/ltb${qs}`)
       setData(res)
-      const d: Record<number, { qty: string; date: string }> = {}
+      const d: Record<number, { qty: string; date: string; note: string }> = {}
       for (const r of res.rows) {
         d[r.id] = {
           qty: r.baseline_qty !== null && r.baseline_qty !== undefined ? String(r.baseline_qty) : '',
           date: r.baseline_date || '',
+          note: '',
         }
       }
       setDrafts(d)
@@ -141,8 +154,9 @@ export function LtbPage({ notify }: Props) {
       await apiPut(`/ltb/${id}/baseline`, {
         baseline_qty: d.qty === '' ? null : Number(d.qty),
         baseline_date: d.date || null,
+        note: d.note || '',
       })
-      notify('Saved LTB baseline (preserved across Excel re-uploads)')
+      notify('Saved LTB baseline (history recorded & preserved across Excel re-uploads)')
       await load()
     } catch (err) {
       notify((err as Error).message, true)
@@ -253,6 +267,11 @@ export function LtbPage({ notify }: Props) {
                       <td className="num mono">
                         <div>-{fmtNum(r.consumed)}</div>
                         <div><strong>{fmtNum(r.remaining)}</strong></div>
+                        {r.reported_vs_calc_diff !== null && r.reported_vs_calc_diff !== undefined && r.reported_vs_calc_diff !== 0 && (
+                          <div className="muted" style={{ fontSize: 10.5 }} title="Supplier reported baseline vs calculated remaining">
+                            Δ {fmtNum(r.reported_vs_calc_diff)}
+                          </div>
+                        )}
                       </td>
                       <td className="num mono">{fmtNum(r.avg_3m, 1)}/m</td>
                       <td className="mono">
@@ -269,7 +288,49 @@ export function LtbPage({ notify }: Props) {
                       <tr style={{ background: '#f8fafc' }}>
                         <td />
                         <td colSpan={9} style={{ padding: 12 }}>
-                          <TrendChart months={r.months} />
+                          <div className="grid-2" style={{ alignItems: 'start' }}>
+                            <div>
+                              <TrendChart months={r.months} />
+                              <div className="muted" style={{ fontSize: 11.5, marginTop: 6 }}>
+                                Supplier Reported Baseline: <strong>{fmtNum(r.reported_qty)}</strong> · Calculated Remaining: <strong>{fmtNum(r.remaining)}</strong> · Deviation: <strong>{fmtNum(r.reported_vs_calc_diff)}</strong>
+                              </div>
+                            </div>
+                            <div>
+                              <div style={{ fontWeight: 600, fontSize: 12, marginBottom: 6 }}>
+                                Baseline Update History ({r.baseline_history?.length ?? 0})
+                              </div>
+                              {data.can_edit && (
+                                <div style={{ display: 'flex', gap: 6, marginBottom: 8 }}>
+                                  <input
+                                    type="text"
+                                    style={{ flex: 1 }}
+                                    placeholder="Optional note for next baseline save..."
+                                    value={drafts[r.id]?.note ?? ''}
+                                    onChange={(e) => setDrafts({ ...drafts, [r.id]: { ...drafts[r.id], note: e.target.value } })}
+                                  />
+                                </div>
+                              )}
+                              <table className="data-table">
+                                <thead>
+                                  <tr><th>Date</th><th className="num">Qty</th><th>By / When</th><th>Note</th></tr>
+                                </thead>
+                                <tbody>
+                                  {!r.baseline_history?.length ? (
+                                    <tr><td colSpan={4} className="empty-state">No manual baseline updates recorded yet.</td></tr>
+                                  ) : (
+                                    r.baseline_history.map((h) => (
+                                      <tr key={h.id}>
+                                        <td className="mono">{h.baseline_date || '—'}</td>
+                                        <td className="num mono">{fmtNum(h.baseline_qty)}</td>
+                                        <td style={{ fontSize: 11 }}>{h.updated_by} · {h.updated_at}</td>
+                                        <td style={{ fontSize: 11 }}>{h.note || '—'}</td>
+                                      </tr>
+                                    ))
+                                  )}
+                                </tbody>
+                              </table>
+                            </div>
+                          </div>
                         </td>
                       </tr>
                     )}

@@ -70,6 +70,7 @@ class SicrChild(Base):
     ltb_status: Mapped[str | None] = mapped_column(String(64), nullable=True)
     sps_buy_part_number: Mapped[str | None] = mapped_column(String(128), nullable=True)
     status_statement: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    import_batch_id: Mapped[str | None] = mapped_column(String(64), index=True, nullable=True)
 
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow, onupdate=utcnow)
@@ -120,6 +121,10 @@ class SicrPart(Base):
     ltb_qty: Mapped[float | None] = mapped_column(Float, nullable=True)
     ltb_due: Mapped[str | None] = mapped_column(String(16), nullable=True)
 
+    # P1-6: per-12NC cut-in plan/actual dates (ECO section)
+    cut_plan: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    cut_act: Mapped[str | None] = mapped_column(String(16), nullable=True)
+
     sicr: Mapped["SicrChild"] = relationship("SicrChild", back_populates="parts")
 
 
@@ -131,6 +136,7 @@ class CrItem(Base):
     wc_status: Mapped[str] = mapped_column(String(128), nullable=False, default="")
     ncs_wc_json: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
     nodes_json: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    import_batch_id: Mapped[str | None] = mapped_column(String(64), index=True, nullable=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow, onupdate=utcnow)
 
 
@@ -140,6 +146,7 @@ class ApqpGroup(Base):
     ref: Mapped[str] = mapped_column(String(128), primary_key=True)
     plan_date: Mapped[str | None] = mapped_column(String(16), nullable=True)
     done_date: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    import_batch_id: Mapped[str | None] = mapped_column(String(64), index=True, nullable=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow, onupdate=utcnow)
 
 
@@ -159,6 +166,7 @@ class EolMapping(Base):
     supp_stock: Mapped[float | None] = mapped_column(Float, nullable=True)
     updated_date: Mapped[str | None] = mapped_column(String(16), nullable=True)
     source: Mapped[str] = mapped_column(String(64), nullable=False, default="Manual")
+    import_batch_id: Mapped[str | None] = mapped_column(String(64), index=True, nullable=True)
 
 
 class EolSupplierStock(Base):
@@ -205,6 +213,21 @@ class LtbItem(Base):
     baseline_qty: Mapped[float | None] = mapped_column(Float, nullable=True)
     baseline_date: Mapped[str | None] = mapped_column(String(16), nullable=True)
     baseline_updated_by: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    import_batch_id: Mapped[str | None] = mapped_column(String(64), index=True, nullable=True)
+
+
+class LtbBaselineHistory(Base):
+    __tablename__ = "ltb_baseline_history"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    ltb_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("ltb_items.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    baseline_qty: Mapped[float | None] = mapped_column(Float, nullable=True)
+    baseline_date: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    note: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    updated_by: Mapped[str] = mapped_column(String(128), nullable=False, default="")
+    updated_at: Mapped[str] = mapped_column(String(32), nullable=False, default="")
 
 
 class SapStock(Base):
@@ -212,6 +235,7 @@ class SapStock(Base):
 
     nc: Mapped[str] = mapped_column(String(32), primary_key=True)
     stock_qty: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    import_batch_id: Mapped[str | None] = mapped_column(String(64), index=True, nullable=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow, onupdate=utcnow)
 
 
@@ -222,6 +246,7 @@ class SapMd04(Base):
     nc: Mapped[str] = mapped_column(String(32), index=True, nullable=False)
     demand_date: Mapped[str] = mapped_column(String(16), nullable=False)
     qty: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    import_batch_id: Mapped[str | None] = mapped_column(String(64), index=True, nullable=True)
 
 
 class SapMb51(Base):
@@ -232,6 +257,7 @@ class SapMb51(Base):
     post_date: Mapped[str] = mapped_column(String(16), index=True, nullable=False)
     qty: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
     mvt_type: Mapped[str] = mapped_column(String(16), nullable=False, default="101")
+    import_batch_id: Mapped[str | None] = mapped_column(String(64), index=True, nullable=True)
 
 
 class VendorOwner(Base):
@@ -240,7 +266,19 @@ class VendorOwner(Base):
     vendor: Mapped[str] = mapped_column(String(255), primary_key=True)
     sqe_owner: Mapped[str] = mapped_column(String(128), nullable=False, default="")
     buyer_owner: Mapped[str] = mapped_column(String(128), nullable=False, default="")
+    is_manual_override: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow, onupdate=utcnow)
+
+
+class VendorAlias(Base):
+    __tablename__ = "vendor_aliases"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    alias_raw: Mapped[str] = mapped_column(String(255), nullable=False)
+    alias_norm: Mapped[str] = mapped_column(String(255), unique=True, index=True, nullable=False)
+    canonical_supplier: Mapped[str] = mapped_column(String(255), index=True, nullable=False)
+    confirmed_by: Mapped[str] = mapped_column(String(128), nullable=False, default="")
+    confirmed_at: Mapped[str] = mapped_column(String(32), nullable=False, default="")
 
 
 class OwnerRule(Base):
@@ -286,3 +324,65 @@ class ImportLog(Base):
     warnings_json: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
     imported_by: Mapped[str] = mapped_column(String(128), nullable=False, default="")
     imported_at: Mapped[str] = mapped_column(String(32), nullable=False, default="")
+
+
+class ImportBatch(Base):
+    __tablename__ = "import_batches"
+
+    batch_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    kind: Mapped[str] = mapped_column(String(64), index=True, nullable=False)
+    filename: Mapped[str] = mapped_column(String(255), nullable=False, default="")
+    row_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    stats_json: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    imported_by: Mapped[str] = mapped_column(String(128), nullable=False, default="")
+    imported_at: Mapped[str] = mapped_column(String(32), index=True, nullable=False, default="")
+    deleted_at: Mapped[str | None] = mapped_column(String(32), nullable=True)
+
+
+class AppSetting(Base):
+    __tablename__ = "app_settings"
+
+    key: Mapped[str] = mapped_column(String(128), primary_key=True)
+    value_json: Mapped[Any] = mapped_column(JSON, nullable=False, default=dict)
+    updated_by: Mapped[str] = mapped_column(String(128), nullable=False, default="")
+    updated_at: Mapped[str] = mapped_column(String(32), nullable=False, default="")
+
+
+class CrDocument(Base):
+    __tablename__ = "cr_documents"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    cr_id: Mapped[str] = mapped_column(String(64), index=True, nullable=False)
+    version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    is_current: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    filename: Mapped[str] = mapped_column(String(255), nullable=False, default="")
+    stored_path: Mapped[str] = mapped_column(String(512), nullable=False, default="")
+    ai_status: Mapped[str] = mapped_column(String(32), nullable=False, default="unavailable")  # ok / unavailable / error
+    ai_model: Mapped[str] = mapped_column(String(128), nullable=False, default="")
+    ai_summary: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    extracted_json: Mapped[list[dict[str, Any]]] = mapped_column(JSON, nullable=False, default=list)
+    linked_sicrs_json: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
+    uploaded_by: Mapped[str] = mapped_column(String(128), nullable=False, default="")
+    uploaded_at: Mapped[str] = mapped_column(String(32), nullable=False, default="")
+
+
+class CrDocumentCheck(Base):
+    __tablename__ = "cr_document_checks"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    document_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("cr_documents.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    cr_id: Mapped[str] = mapped_column(String(64), index=True, nullable=False)
+    sicr_id: Mapped[str] = mapped_column(String(64), index=True, nullable=False, default="")
+    nc: Mapped[str] = mapped_column(String(64), index=True, nullable=False)
+    raw_token: Mapped[str] = mapped_column(String(128), nullable=False, default="")
+    source_side: Mapped[str] = mapped_column(String(16), nullable=False, default="both")  # sicr / cr / both
+    compare_status: Mapped[str] = mapped_column(String(32), nullable=False)  # affected / mentioned / missing / extra
+    ai_role: Mapped[str] = mapped_column(String(32), nullable=False, default="")  # affected / new / mentioned
+    section_hint: Mapped[str] = mapped_column(String(255), nullable=False, default="")
+    evidence: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    confirm_status: Mapped[str] = mapped_column(String(32), nullable=False, default="pending")  # pending / confirmed / not_needed
+    confirm_reason: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    confirmed_by: Mapped[str] = mapped_column(String(128), nullable=False, default="")
+    confirmed_at: Mapped[str] = mapped_column(String(32), nullable=False, default="")

@@ -44,6 +44,43 @@ _engine: Engine | None = None
 _session_factory: sessionmaker[Session] | None = None
 
 
+_MIGRATION_COLUMNS: tuple[tuple[str, str, str], ...] = (
+    ("sicr_children", "import_batch_id", "VARCHAR(64)"),
+    ("sicr_parts", "cut_plan", "VARCHAR(16)"),
+    ("sicr_parts", "cut_act", "VARCHAR(16)"),
+    ("cr_items", "import_batch_id", "VARCHAR(64)"),
+    ("apqp_groups", "import_batch_id", "VARCHAR(64)"),
+    ("eol_mappings", "import_batch_id", "VARCHAR(64)"),
+    ("ltb_items", "import_batch_id", "VARCHAR(64)"),
+    ("sap_stocks", "import_batch_id", "VARCHAR(64)"),
+    ("sap_md04", "import_batch_id", "VARCHAR(64)"),
+    ("sap_mb51", "import_batch_id", "VARCHAR(64)"),
+    ("vendor_owners", "is_manual_override", "BOOLEAN NOT NULL DEFAULT 0"),
+)
+
+
+def _apply_safe_migrations(engine: Engine) -> None:
+    """Idempotently add newly introduced columns on existing SQLite databases."""
+    with engine.begin() as conn:
+        for table, col, ddl_type in _MIGRATION_COLUMNS:
+            existing = {
+                row[1]
+                for row in conn.exec_driver_sql(f"PRAGMA table_info({table})").fetchall()
+            }
+            if existing and col not in existing:
+                conn.exec_driver_sql(f"ALTER TABLE {table} ADD COLUMN {col} {ddl_type}")
+
+        # Backfill per-12NC cut-in dates from existing child-level dates where parts are empty
+        conn.exec_driver_sql(
+            """
+            UPDATE sicr_parts
+            SET cut_plan = COALESCE(cut_plan, (SELECT c.cut_plan FROM sicr_children c WHERE c.id = sicr_parts.sicr_id)),
+                cut_act  = COALESCE(cut_act,  (SELECT c.cut_act  FROM sicr_children c WHERE c.id = sicr_parts.sicr_id))
+            WHERE cut_plan IS NULL OR cut_act IS NULL
+            """
+        )
+
+
 def init_db(db_path: Path | str) -> Engine:
     global _engine, _session_factory
     from app import models  # noqa: F401
@@ -51,6 +88,7 @@ def init_db(db_path: Path | str) -> Engine:
     _engine = create_sqlite_engine(db_path)
     _session_factory = sessionmaker(bind=_engine, autoflush=False, autocommit=False, expire_on_commit=False)
     Base.metadata.create_all(bind=_engine)
+    _apply_safe_migrations(_engine)
     return _engine
 
 

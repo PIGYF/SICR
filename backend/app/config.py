@@ -40,6 +40,21 @@ class Settings:
     )
     allow_reset: bool = False
 
+    # AI service for CR Word 12NC classification (OpenAI-compatible /v1/chat/completions; works with Ollama too)
+    ai_base_url: str = ""
+    ai_api_key: str = ""
+    ai_model: str = ""
+    ai_timeout: float = 45.0
+    ai_use_proxy: bool = False
+
+    @property
+    def snapshots_dir(self) -> Path:
+        return self.data_dir / "snapshots"
+
+    @property
+    def cr_docs_dir(self) -> Path:
+        return self.data_dir / "cr_docs"
+
     @classmethod
     def load(cls) -> "Settings":
         env_file = PROJECT_ROOT / ".env"
@@ -93,6 +108,11 @@ class Settings:
             logout_url=get("SICR_AUTH_LOGOUT_URL", "/_auth/logout"),
             bootstrap_admins=admins,
             allow_reset=_parse_bool(get("SICR_ALLOW_RESET", ""), default=False),
+            ai_base_url=get("SICR_AI_BASE_URL", "").rstrip("/"),
+            ai_api_key=get("SICR_AI_API_KEY", ""),
+            ai_model=get("SICR_AI_MODEL", ""),
+            ai_timeout=float(get("SICR_AI_TIMEOUT", "45")),
+            ai_use_proxy=_parse_bool(get("SICR_AI_USE_PROXY", ""), default=False),
         )
 
 

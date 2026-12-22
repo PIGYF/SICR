@@ -73,3 +73,12 @@ export async function apiUpload<T>(path: string, file: File): Promise<T> {
   })
   return handleResponse<T>(res)
 }
+
+export async function apiUploadForm<T>(path: string, form: FormData): Promise<T> {
+  const res = await fetch(apiUrl(path), {
+    method: 'POST',
+    credentials: 'include',
+    body: form,
+  })
+  return handleResponse<T>(res)
+}

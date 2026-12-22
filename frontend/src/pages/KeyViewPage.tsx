@@ -302,6 +302,25 @@ export function KeyViewPage({ onOpenSicr, notify }: Props) {
                             {row.redesign.crs.join(', ')}
                           </div>
                         )}
+                        {row.cr_doc_status && row.cr_doc_status.length > 0 && (
+                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 3, marginTop: 3 }}>
+                            {row.cr_doc_status.map((ds) =>
+                              ds.doc_uploaded ? (
+                                <span
+                                  key={ds.cr_id}
+                                  className={`badge ${ds.missing > 0 ? 'b-red' : ds.mentioned > 0 ? 'b-amber' : 'b-green'} mono`}
+                                  style={{ fontSize: 10 }}
+                                >
+                                  {ds.cr_id} · {ds.covered}/{ds.total}
+                                </span>
+                              ) : (
+                                <span key={ds.cr_id} className="badge b-gray" style={{ fontSize: 10 }}>
+                                  {ds.cr_id}: doc not uploaded
+                                </span>
+                              )
+                            )}
+                          </div>
+                        )}
                       </td>
                       <td>
                         {row.apqp.needed === 'Y' ? (

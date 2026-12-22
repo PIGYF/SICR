@@ -13,7 +13,9 @@ from app.domain.status_engine import (
 )
 from app.models import EolMapping, LtbItem, SapMb51, SicrChild
 
-REVERSAL_MVTS = {"102", "122"}
+# P1-9 ②: MB51 strictly takes 101 (+) / 102 (−) for supplier-side stock simulation
+ALLOWED_MVTS = {"101", "102"}
+REVERSAL_MVTS = {"102"}
 
 
 def ltb_linked_buy_parts(
@@ -60,6 +62,7 @@ def compute_ltb_row(
     t2_ncs: set[str],
     apqp_group_map: dict[str, ApqpGroupSummary],
     today: date,
+    baseline_history: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     today_iso = iso_date(today) or ""
     qty = float(item.baseline_qty) if item.baseline_qty is not None else (
@@ -81,11 +84,14 @@ def compute_ltb_row(
     consumed_since_base = 0.0
     has_mb51 = False
     for r in sap_mb51:
+        mvt = str(r.mvt_type).strip()
+        if mvt not in ALLOWED_MVTS:
+            continue
         u = usage_by_bp.get(r.nc)
         if u is None or not r.post_date:
             continue
         has_mb51 = True
-        sign = -1.0 if str(r.mvt_type).strip() in REVERSAL_MVTS else 1.0
+        sign = -1.0 if mvt in REVERSAL_MVTS else 1.0
         q = sign * float(r.qty or 0.0) * u
         ym = r.post_date[:7]
         if ym in month_idx:
@@ -94,6 +100,11 @@ def compute_ltb_row(
             consumed_since_base += q
 
     remaining = max(0.0, qty - consumed_since_base) if qty is not None else None
+
+    # Deviation between latest supplier-reported baseline qty and calculated remaining qty
+    reported_vs_calc_diff: float | None = None
+    if qty is not None and remaining is not None:
+        reported_vs_calc_diff = round(qty - remaining, 2)
 
     # Last 3 COMPLETED calendar months prior to current month: months[-4:-1]
     avg_3m = sum(m["consumed"] for m in months[-4:-1]) / 3.0
@@ -159,6 +170,9 @@ def compute_ltb_row(
         "baseline_qty": qty,
         "baseline_date": bdate,
         "baseline_is_manual": item.baseline_qty is not None or item.baseline_date is not None,
+        "baseline_history": baseline_history or [],
+        "reported_qty": round(qty, 2) if qty is not None else None,
+        "reported_vs_calc_diff": reported_vs_calc_diff,
         "consumed": round(consumed_since_base, 2),
         "remaining": round(remaining, 2) if remaining is not None else None,
         "avg_3m": round(avg_3m, 2),

@@ -8,7 +8,9 @@ from app.domain.dates import end_of_month, iso_date
 from app.domain.status_engine import child_priority, coverage_bucket, priority_rank
 from app.models import EolMapping, EolSupplierStock, LtbItem, SapMb51, SapMd04, SapStock, SicrChild
 
-REVERSAL_MVTS = {"102", "122"}
+# P1-9 ②: MB51 strictly takes 101 (+) / 102 (−) for supplier-side stock simulation
+ALLOWED_MVTS = {"101", "102"}
+REVERSAL_MVTS = {"102"}
 
 
 def component_key(m: EolMapping) -> str:
@@ -103,9 +105,12 @@ def compute_eol_components(
         cons = 0.0
         if sd:
             for r in sap_mb51:
+                mvt = str(r.mvt_type).strip()
+                if mvt not in ALLOWED_MVTS:
+                    continue
                 bp_info = comp_obj["bps"].get(r.nc)
                 if bp_info and r.post_date and sd <= r.post_date <= today_iso:
-                    sign = -1.0 if str(r.mvt_type).strip() in REVERSAL_MVTS else 1.0
+                    sign = -1.0 if mvt in REVERSAL_MVTS else 1.0
                     cons += sign * float(r.qty or 0.0) * float(bp_info["usage"])
 
         now_qty = max(0.0, sq - cons)

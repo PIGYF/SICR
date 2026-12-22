@@ -21,6 +21,26 @@ interface OwnersResp {
   vendors: { vendor: string; open_sicr: number; sqe_owner: string; buyer_owner: string }[]
 }
 
+interface VendorMatchRow {
+  raw_vendor: string
+  sqe_owner: string
+  buyer_owner: string
+  status: 'auto' | 'suggested' | 'unmatched'
+  matched_supplier: string
+  score: number
+  reason: string
+  candidates: { supplier: string; score: number }[]
+}
+
+interface VendorPreviewResp {
+  filename: string
+  canonical_suppliers: string[]
+  auto: VendorMatchRow[]
+  suggested: VendorMatchRow[]
+  unmatched: VendorMatchRow[]
+  counts: { auto: number; suggested: number; unmatched: number }
+}
+
 interface Props {
   onOpenSicr: (id: string) => void
   notify: (msg: string, isErr?: boolean) => void
@@ -32,6 +52,9 @@ export function OwnersPage({ onOpenSicr, notify }: Props) {
   const [missingField, setMissingField] = useState('')
   const [tab, setTab] = useState<'sicr' | 'vendor'>('sicr')
   const [edits, setEdits] = useState<Record<string, Record<string, string>>>({})
+  const [preview, setPreview] = useState<VendorPreviewResp | null>(null)
+  const [suggConfirm, setSuggConfirm] = useState<Record<number, boolean>>({})
+  const [unmatchedPick, setUnmatchedPick] = useState<Record<number, string>>({})
   const [saving, setSaving] = useState(false)
 
   async function load() {
@@ -87,14 +110,49 @@ export function OwnersPage({ onOpenSicr, notify }: Props) {
     if (!file) return
     setSaving(true)
     try {
-      await apiUpload('/imports/vendor-owner', file)
-      notify('Vendor owner mapping uploaded')
-      await load()
+      const prev = await apiUpload<VendorPreviewResp>('/owners/vendor-template/preview', file)
+      setPreview(prev)
+      const sc: Record<number, boolean> = {}
+      prev.suggested.forEach((_, i) => { sc[i] = true })
+      setSuggConfirm(sc)
+      setUnmatchedPick({})
+      notify(`Preview ready: ${prev.counts.auto} auto, ${prev.counts.suggested} suggested, ${prev.counts.unmatched} unmatched`)
     } catch (err) {
       notify((err as Error).message, true)
     } finally {
       setSaving(false)
       e.target.value = ''
+    }
+  }
+
+  async function applyVendorPreview() {
+    if (!preview) return
+    setSaving(true)
+    try {
+      const mappings = [
+        ...preview.auto.map((r) => ({ ...r, save_alias: false })),
+        ...preview.suggested
+          .filter((_, i) => suggConfirm[i])
+          .map((r) => ({ ...r, save_alias: true })),
+        ...preview.unmatched
+          .map((r, i) => ({
+            ...r,
+            matched_supplier: unmatchedPick[i] || '',
+            save_alias: Boolean(unmatchedPick[i]),
+          }))
+          .filter((r) => r.matched_supplier),
+      ]
+      const res = await apiPost<{ vendor_rows: number; sicr_updated: number; aliases_saved: number }>(
+        '/owners/vendor-template/apply',
+        { filename: preview.filename, mappings }
+      )
+      notify(`Applied ${res.vendor_rows} vendor(s), updated ${res.sicr_updated} SICR owner(s), saved ${res.aliases_saved} alias(es)`)
+      setPreview(null)
+      await load()
+    } catch (err) {
+      notify((err as Error).message, true)
+    } finally {
+      setSaving(false)
     }
   }
 
@@ -213,6 +271,109 @@ export function OwnersPage({ onOpenSicr, notify }: Props) {
               ))}
             </tbody>
           </table>
+        </div>
+      )}
+
+      {/* 2.7 Fuzzy Supplier Match Preview Modal */}
+      {preview && (
+        <div className="modal-backdrop" onClick={() => setPreview(null)}>
+          <div className="modal-box" style={{ maxWidth: 880, width: '94%' }} onClick={(e) => e.stopPropagation()}>
+            <div className="modal-head">
+              <h3 className="card-title">Supplier Fuzzy Match Preview — {preview.filename}</h3>
+              <button className="btn btn-sm" onClick={() => setPreview(null)}>Close</button>
+            </div>
+            <div className="modal-body" style={{ maxHeight: '70vh', overflowY: 'auto' }}>
+              <div style={{ display: 'flex', gap: 8, marginBottom: 12 }}>
+                <span className="badge b-green">Auto-matched: {preview.counts.auto}</span>
+                <span className="badge b-amber">Suggested (≥0.85): {preview.counts.suggested}</span>
+                <span className="badge b-red">Unmatched: {preview.counts.unmatched}</span>
+              </div>
+
+              {preview.suggested.length > 0 && (
+                <div style={{ marginBottom: 14 }}>
+                  <strong style={{ fontSize: 12.5 }}>Suggested Matches (check to confirm &amp; save alias)</strong>
+                  <table className="data-table" style={{ marginTop: 6 }}>
+                    <thead>
+                      <tr><th style={{ width: 32 }}>Use</th><th>Uploaded Name</th><th>Suggested 03 Supplier</th><th>Score</th><th>SQE / Buyer</th></tr>
+                    </thead>
+                    <tbody>
+                      {preview.suggested.map((r, i) => (
+                        <tr key={i}>
+                          <td>
+                            <input
+                              type="checkbox"
+                              checked={!!suggConfirm[i]}
+                              onChange={(e) => setSuggConfirm({ ...suggConfirm, [i]: e.target.checked })}
+                            />
+                          </td>
+                          <td>{r.raw_vendor}</td>
+                          <td style={{ fontWeight: 600 }}>{r.matched_supplier}</td>
+                          <td className="mono">{(r.score * 100).toFixed(0)}%</td>
+                          <td style={{ fontSize: 11.5 }}>{r.sqe_owner || '—'} / {r.buyer_owner || '—'}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+
+              {preview.unmatched.length > 0 && (
+                <div style={{ marginBottom: 14 }}>
+                  <strong style={{ fontSize: 12.5 }}>Unmatched (manually map to 03 supplier to remember alias)</strong>
+                  <table className="data-table" style={{ marginTop: 6 }}>
+                    <thead>
+                      <tr><th>Uploaded Name</th><th>Map to Supplier</th><th>SQE / Buyer</th></tr>
+                    </thead>
+                    <tbody>
+                      {preview.unmatched.map((r, i) => (
+                        <tr key={i}>
+                          <td>{r.raw_vendor}</td>
+                          <td>
+                            <select
+                              style={{ minWidth: 260 }}
+                              value={unmatchedPick[i] || ''}
+                              onChange={(e) => setUnmatchedPick({ ...unmatchedPick, [i]: e.target.value })}
+                            >
+                              <option value="">— Skip / Do not map —</option>
+                              {preview.canonical_suppliers.map((s) => (
+                                <option key={s} value={s}>{s}</option>
+                              ))}
+                            </select>
+                          </td>
+                          <td style={{ fontSize: 11.5 }}>{r.sqe_owner || '—'} / {r.buyer_owner || '—'}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+
+              {preview.auto.length > 0 && (
+                <div>
+                  <strong style={{ fontSize: 12.5 }}>Auto-matched ({preview.auto.length})</strong>
+                  <table className="data-table" style={{ marginTop: 6 }}>
+                    <thead><tr><th>Uploaded Name</th><th>Matched Supplier</th><th>Via</th><th>SQE / Buyer</th></tr></thead>
+                    <tbody>
+                      {preview.auto.map((r, i) => (
+                        <tr key={i}>
+                          <td>{r.raw_vendor}</td>
+                          <td style={{ fontWeight: 600 }}>{r.matched_supplier}</td>
+                          <td><span className="badge b-green">{r.reason}</span></td>
+                          <td style={{ fontSize: 11.5 }}>{r.sqe_owner || '—'} / {r.buyer_owner || '—'}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+            <div className="modal-foot">
+              <button className="btn" onClick={() => setPreview(null)}>Cancel</button>
+              <button className="btn btn-primary" disabled={saving} onClick={applyVendorPreview}>
+                Confirm &amp; Apply Owners (+ Save Aliases)
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

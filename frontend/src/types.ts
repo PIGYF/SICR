@@ -58,6 +58,16 @@ export interface KeyViewRow {
   coverage: string
   has_gap: boolean
   redesign: { needed: string | null; date: string | null; is_actual: boolean; crs: string[] }
+  cr_doc_status?: {
+    cr_id: string
+    doc_uploaded: boolean
+    version?: number
+    ai_status?: string
+    covered: number
+    total: number
+    missing: number
+    mentioned: number
+  }[]
   apqp: { needed: string | null; date: string | null; is_actual: boolean; refs: string[] }
   cut_in: { date: string | null; type: string | null; ready_to_close: boolean }
   children: KeyViewChild[]
@@ -108,6 +118,10 @@ export interface SicrPartDetail {
   new_nc: string | null
   new_lt: number | null
   ecn: string | null
+  cut_plan: string | null
+  cut_act: string | null
+  cut_in: { d: string | null; t: string | null } | null
+  gap: boolean
   ltb: { flag: string | null; qty: number | null; due: string | null }
   effective: {
     redesign: string | null

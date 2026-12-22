@@ -339,6 +339,8 @@ def part_close_status(
     t2_ncs: set[str],
     apqp_group_map: dict[str, ApqpGroupSummary],
 ) -> tuple[bool, str]:
+    # P1-6: Close condition ② is strictly per-12NC (part.cut_act)
+    p_cut_act = part.cut_act
     if is_t2(part, t2_ncs):
         t1s = t1_children_of(child, part, t2_ncs)
         if t1s:
@@ -347,13 +349,13 @@ def part_close_status(
             return False, "open"
         if part.redesign == "N":
             return True, "③ no change"
-        if child.cut_act:
+        if p_cut_act:
             return True, "② Stage2 closed"
         return False, "open"
 
     if not part_impacted(part):
         return True, "① no demand"
-    if child.cut_act:
+    if p_cut_act:
         return True, "② Stage2 closed"
     eff = effective_part(child, part, t2_ncs, apqp_group_map)
     if eff.redesign == "N" and eff.apqp == "N":
@@ -402,6 +404,8 @@ def part_missing(
         missing.append({"f": "sqe", "t": "APQP plan", "dec": False})
     if (part.new_nc or eff.redesign == "Y") and part.new_lt is None:
         missing.append({"f": "ppm", "t": "New L/T", "dec": False})
+    if (eff.redesign == "Y" or eff.apqp == "Y") and not part.cut_plan and not part.cut_act:
+        missing.append({"f": "eco", "t": "Cut-in plan", "dec": False})
     return missing
 
 
@@ -421,19 +425,6 @@ def child_missing(
     active = [p for p in child.parts if not part_close_status(child, p, t2_ncs, apqp_group_map)[0]]
     if any(effective_part(child, p, t2_ncs, apqp_group_map).redesign == "Y" for p in active) and not child.s1_plan and not child.s1_act:
         out.append({"f": "rd", "t": "Stage1 plan", "dec": False})
-    if (
-        any(
-            not is_t2(p, t2_ncs)
-            and (
-                effective_part(child, p, t2_ncs, apqp_group_map).redesign == "Y"
-                or effective_part(child, p, t2_ncs, apqp_group_map).apqp == "Y"
-            )
-            for p in active
-        )
-        and not child.cut_plan
-        and not child.cut_act
-    ):
-        out.append({"f": "eco", "t": "Cut-in plan", "dec": False})
     if any(
         part_cr_status(child, p, effective_part(child, p, t2_ncs, apqp_group_map), nc_to_crs)["k"] == "gap"
         for p in active
@@ -489,8 +480,9 @@ def child_state(
         plans = sorted(e.plan for e in a1_open if e.plan)
         return {"st": "APQP", "f": "sqe", "due": plans[-1] if plans else None}
 
-    if not child.cut_act:
-        return {"st": "Cut-in", "f": "eco", "due": child.cut_plan}
+    if any(not p.cut_act for p in active):
+        plans = sorted(p.cut_plan for p in active if not p.cut_act and p.cut_plan)
+        return {"st": "Cut-in", "f": "eco", "due": plans[-1] if plans else child.cut_plan}
     return {"st": "Ready to close", "f": "coord", "due": None}
 
 
@@ -517,11 +509,60 @@ def child_apqp_date(
     return {"d": latest, "done": all_done} if any_apqp else None
 
 
+def part_cut_in(
+    child: SicrChild,
+    part: SicrPart,
+    t2_ncs: set[str],
+    apqp_group_map: dict[str, ApqpGroupSummary],
+) -> dict[str, str] | None:
+    """P1-5/P1-6: Per-12NC cut-in = cut_act > cut_plan > (APQP done??plan) + 14 days."""
+    if part.cut_act:
+        return {"d": part.cut_act, "t": "act"}
+    if part.cut_plan:
+        return {"d": part.cut_plan, "t": "plan"}
+    eff = effective_part(child, part, t2_ncs, apqp_group_map)
+    if eff.apqp == "Y":
+        apqp_d = eff.done or eff.plan
+        dt = parse_iso_date(apqp_d) if apqp_d else None
+        if dt:
+            return {"d": iso_date(add_days(dt, 14)) or "", "t": "apqp"}
+    return None
+
+
+def part_gap(
+    child: SicrChild,
+    part: SicrPart,
+    t2_ncs: set[str],
+    apqp_group_map: dict[str, ApqpGroupSummary],
+) -> bool:
+    """P1-6: Per-12NC gap = not closeable && valid line-down && part cut-in > line-down."""
+    if part_close_status(child, part, t2_ncs, apqp_group_map)[0]:
+        return False
+    ld, _ = part_line_down(part)
+    if not ld or ld == "NA":
+        return False
+    ci = part_cut_in(child, part, t2_ncs, apqp_group_map)
+    if not ci or not ci["d"]:
+        return False
+    return ci["d"] > ld
+
+
 def child_cut_in(
     child: SicrChild,
     t2_ncs: set[str],
     apqp_group_map: dict[str, ApqpGroupSummary],
 ) -> dict[str, str] | None:
+    """P1-6: Child SICR cut-in = latest across impacted 12NCs (with fallback to child dates/APQP)."""
+    candidates: list[dict[str, str]] = []
+    for p in child.parts:
+        if not part_impacted(p):
+            continue
+        ci = part_cut_in(child, p, t2_ncs, apqp_group_map)
+        if ci and ci["d"]:
+            candidates.append(ci)
+    if candidates:
+        candidates.sort(key=lambda x: x["d"], reverse=True)
+        return candidates[0]
     if child.cut_act:
         return {"d": child.cut_act, "t": "act"}
     if child.cut_plan:
@@ -539,15 +580,12 @@ def child_gap(
     t2_ncs: set[str],
     apqp_group_map: dict[str, ApqpGroupSummary],
 ) -> bool:
-    ld, _ = child_line_down(child)
-    if not ld or ld == "NA":
+    """P1-6: Aggregate per-12NC gap across the child SICR."""
+    if not child.parts:
         return False
-    if child.parts and all(part_close_status(child, p, t2_ncs, apqp_group_map)[0] for p in child.parts):
+    if all(part_close_status(child, p, t2_ncs, apqp_group_map)[0] for p in child.parts):
         return False
-    ci = child_cut_in(child, t2_ncs, apqp_group_map)
-    if not ci or not ci["d"]:
-        return False
-    return ci["d"] > ld
+    return any(part_gap(child, p, t2_ncs, apqp_group_map) for p in child.parts)
 
 
 def parse_remarks(comments: str | None, child_id: str) -> list[dict[str, str]]:

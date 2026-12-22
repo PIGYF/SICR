@@ -121,7 +121,13 @@ def test_t2_inheritance_apqp_override_close_criteria_and_gap():
     st = child_state(c1, t2_ncs, gmap, nc_to_crs)
     assert st["st"] == "Cut-in"
 
+    # P1-6: Child-level cut_act alone does NOT close per-12NC part!
     c1.cut_act = "2026-06-25"
+    ok_child_only, _ = part_close_status(c1, p_t1, t2_ncs, gmap)
+    assert ok_child_only is False
+
+    # Setting cut_act on the 12NC itself satisfies close condition ②
+    p_t1.cut_act = "2026-06-25"
     ok2, reason2 = part_close_status(c1, p_t1, t2_ncs, gmap)
     assert ok2 is True and "Stage2 closed" in reason2
     st2 = child_state(c1, t2_ncs, gmap, nc_to_crs)

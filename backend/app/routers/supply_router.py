@@ -3,12 +3,12 @@ from __future__ import annotations
 from datetime import date
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
-from app.auth import CurrentUser, OWNER_EDIT_ROLES, log_change, resolve_current_user
+from app.auth import CurrentUser, OWNER_EDIT_ROLES, log_change, now_str, resolve_current_user
 from app.database import get_db
 from app.domain.dates import edate, iso_date, normalize_search
 from app.domain.eol_engine import compute_eol_components
@@ -19,17 +19,21 @@ from app.domain.status_engine import (
     suggest_owners_for_child,
 )
 from app.domain.supplier_perf import compute_supplier_performance
+from app.domain.vendor_match import normalize_supplier_name
+from app.importers.external import apply_vendor_owners, preview_vendor_owners
 from app.models import (
     ApqpGroup,
     EolMapping,
     EolSupplierStock,
     ImportLog,
+    LtbBaselineHistory,
     LtbItem,
     OwnerRule,
     SapMb51,
     SapMd04,
     SapStock,
     SicrChild,
+    VendorAlias,
     VendorOwner,
 )
 from app.routers.csv_utils import csv_response
@@ -318,8 +322,31 @@ def get_ltb(
         sap_mb51,
     ) = _load_supply_context(db)
 
+    hist_rows = list(db.scalars(select(LtbBaselineHistory).order_by(LtbBaselineHistory.id.desc())).all())
+    hist_by_ltb: dict[int, list[dict[str, Any]]] = {}
+    for h in hist_rows:
+        hist_by_ltb.setdefault(h.ltb_id, []).append(
+            {
+                "id": h.id,
+                "baseline_qty": h.baseline_qty,
+                "baseline_date": h.baseline_date,
+                "note": h.note,
+                "updated_by": h.updated_by,
+                "updated_at": h.updated_at,
+            }
+        )
+
     all_rows = [
-        compute_ltb_row(item, mappings, open_children, sap_mb51, t2_ncs, apqp_group_map, today)
+        compute_ltb_row(
+            item,
+            mappings,
+            open_children,
+            sap_mb51,
+            t2_ncs,
+            apqp_group_map,
+            today,
+            baseline_history=hist_by_ltb.get(item.id, []),
+        )
         for item in ltb_items
     ]
     nq = normalize_search(q)
@@ -380,6 +407,7 @@ def export_ltb(
 class LtbBaselinePayload(BaseModel):
     baseline_qty: float | None = None
     baseline_date: str | None = None
+    note: str = ""
 
 
 @router.put("/ltb/{item_id}/baseline")
@@ -398,10 +426,32 @@ def save_ltb_baseline(
         raise HTTPException(status_code=400, detail="Baseline quantity must be >= 0")
 
     old_desc = f"{item.baseline_qty} @ {item.baseline_date}"
+    new_date = (payload.baseline_date or "").strip() or iso_date(date.today())
+    ts = now_str()
     item.baseline_qty = payload.baseline_qty
-    item.baseline_date = (payload.baseline_date or "").strip() or None
+    item.baseline_date = new_date
     item.baseline_updated_by = user.display_name
-    log_change(db, user, f"LTB {item.item_nc}", "baseline", old_desc, f"{item.baseline_qty} @ {item.baseline_date}")
+
+    # P1-10: Append immutable history record every time supplier stock baseline is updated
+    db.add(
+        LtbBaselineHistory(
+            ltb_id=item.id,
+            baseline_qty=payload.baseline_qty,
+            baseline_date=new_date,
+            note=payload.note.strip(),
+            updated_by=user.display_name,
+            updated_at=ts,
+        )
+    )
+    log_change(
+        db,
+        user,
+        f"LTB {item.item_nc}",
+        "baseline",
+        old_desc,
+        f"{item.baseline_qty} @ {item.baseline_date}",
+        payload.note.strip(),
+    )
     db.commit()
     return {"saved": True}
 
@@ -629,3 +679,113 @@ def download_vendor_template(
             for v in vendors
         ],
     )
+
+
+@router.post("/owners/vendor-template/preview")
+async def preview_vendor_owner_upload(
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    user: CurrentUser = Depends(resolve_current_user),
+):
+    if not user.has_role("SICR Coordinator"):
+        raise HTTPException(status_code=403, detail="Only SICR Coordinator or Admin can upload vendor owners")
+    content = await file.read()
+    try:
+        return preview_vendor_owners(db, file.filename or "vendor_owner.xlsx", content)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Preview failed: {exc}") from exc
+
+
+class VendorApplyPayload(BaseModel):
+    filename: str = "vendor_owner.xlsx"
+    mappings: list[dict[str, Any]] = []
+
+
+@router.post("/owners/vendor-template/apply")
+def apply_vendor_owner_upload(
+    payload: VendorApplyPayload,
+    db: Session = Depends(get_db),
+    user: CurrentUser = Depends(resolve_current_user),
+):
+    if not user.has_role("SICR Coordinator"):
+        raise HTTPException(status_code=403, detail="Only SICR Coordinator or Admin can apply vendor owners")
+    return apply_vendor_owners(db, payload.filename, payload.mappings, user)
+
+
+@router.get("/owners/vendor-aliases")
+def list_vendor_aliases(
+    db: Session = Depends(get_db),
+    _user: CurrentUser = Depends(resolve_current_user),
+):
+    rows = list(db.scalars(select(VendorAlias).order_by(VendorAlias.canonical_supplier, VendorAlias.alias_raw)).all())
+    return {
+        "rows": [
+            {
+                "id": r.id,
+                "alias_raw": r.alias_raw,
+                "alias_norm": r.alias_norm,
+                "canonical_supplier": r.canonical_supplier,
+                "confirmed_by": r.confirmed_by,
+                "confirmed_at": r.confirmed_at,
+            }
+            for r in rows
+        ]
+    }
+
+
+class VendorAliasPayload(BaseModel):
+    alias_raw: str
+    canonical_supplier: str
+
+
+@router.post("/owners/vendor-aliases")
+def create_vendor_alias(
+    payload: VendorAliasPayload,
+    db: Session = Depends(get_db),
+    user: CurrentUser = Depends(resolve_current_user),
+):
+    if not user.has_any_role(("SICR Coordinator", "Admin")):
+        raise HTTPException(status_code=403, detail="Coordinator or Admin role required")
+    raw = payload.alias_raw.strip()
+    canon = payload.canonical_supplier.strip()
+    norm = normalize_supplier_name(raw)
+    if not raw or not canon or not norm:
+        raise HTTPException(status_code=400, detail="Valid alias and canonical supplier are required")
+    existing = db.scalar(select(VendorAlias).where(VendorAlias.alias_norm == norm))
+    ts = now_str()
+    if existing is None:
+        rec = VendorAlias(
+            alias_raw=raw,
+            alias_norm=norm,
+            canonical_supplier=canon,
+            confirmed_by=user.display_name,
+            confirmed_at=ts,
+        )
+        db.add(rec)
+    else:
+        existing.alias_raw = raw
+        existing.canonical_supplier = canon
+        existing.confirmed_by = user.display_name
+        existing.confirmed_at = ts
+        rec = existing
+    log_change(db, user, "vendor_alias", raw, "", canon)
+    db.commit()
+    db.refresh(rec)
+    return {"id": rec.id}
+
+
+@router.delete("/owners/vendor-aliases/{alias_id}")
+def delete_vendor_alias(
+    alias_id: int,
+    db: Session = Depends(get_db),
+    user: CurrentUser = Depends(resolve_current_user),
+):
+    if not user.has_any_role(("SICR Coordinator", "Admin")):
+        raise HTTPException(status_code=403, detail="Coordinator or Admin role required")
+    rec = db.get(VendorAlias, alias_id)
+    if rec is None:
+        raise HTTPException(status_code=404, detail="Vendor alias not found")
+    log_change(db, user, "vendor_alias", rec.alias_raw, rec.canonical_supplier, "")
+    db.delete(rec)
+    db.commit()
+    return {"deleted": True}

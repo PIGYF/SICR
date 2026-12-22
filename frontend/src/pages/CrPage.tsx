@@ -1,11 +1,24 @@
 import React, { useEffect, useState } from 'react'
 import { apiGet, apiPut } from '../api'
+import { CrDocModal } from '../components/CrDocModal'
 
 interface CrNodeState {
   plan: string | null
   act: string | null
   src: string | null
   overdue: boolean
+}
+
+interface CrDocSummary {
+  doc_id: number
+  version: number
+  filename: string
+  ai_status: string
+  ai_summary: string
+  covered: number
+  total: number
+  missing: number
+  mentioned: number
 }
 
 interface CrRow {
@@ -16,11 +29,15 @@ interface CrRow {
   current_node: string
   nodes: Record<string, CrNodeState>
   linked_sicrs: string[]
+  doc_summary?: CrDocSummary | null
 }
 
 interface CrResp {
   nodes: string[]
   can_edit: boolean
+  can_upload_doc?: boolean
+  ai_configured?: boolean
+  ai_model?: string
   wc_import_log: string | null
   crs: CrRow[]
   checks: {
@@ -42,6 +59,7 @@ export function CrPage({ onOpenSicr, notify }: Props) {
   const [showChecks, setShowChecks] = useState(false)
   const [editing, setEditing] = useState<CrRow | null>(null)
   const [draft, setDraft] = useState<Record<string, { plan: string; act: string }>>({})
+  const [docCrId, setDocCrId] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
 
   async function load() {
@@ -100,7 +118,17 @@ export function CrPage({ onOpenSicr, notify }: Props) {
         >
           3-Way CR ↔ SICR Check ({checks?.total_issues ?? 0} issues)
         </button>
+        {data?.can_upload_doc && (
+          <button className="btn btn-sm btn-primary" onClick={() => setDocCrId('')}>
+            Upload CR Document (.docx)
+          </button>
+        )}
         <div style={{ flex: 1 }} />
+        {data?.ai_configured ? (
+          <span className="badge b-green">AI Check: {data.ai_model}</span>
+        ) : (
+          <span className="badge b-gray">AI Check: Rule-only fallback</span>
+        )}
         {data?.wc_import_log && (
           <span className="muted" style={{ fontSize: 12 }}>Windchill: {data.wc_import_log}</span>
         )}
@@ -156,6 +184,7 @@ export function CrPage({ onOpenSicr, notify }: Props) {
           <thead>
             <tr>
               <th>CR Number</th>
+              <th>CR Doc Coverage</th>
               <th>Current Node</th>
               <th>Linked SICRs</th>
               {(data?.nodes || []).map((n) => <th key={n}>{n}</th>)}
@@ -171,6 +200,20 @@ export function CrPage({ onOpenSicr, notify }: Props) {
                   <td>
                     <div className="mono" style={{ fontWeight: 700 }}>{cr.id}</div>
                     {cr.wc_desc && <div className="muted" style={{ fontSize: 11, maxWidth: 200 }}>{cr.wc_desc}</div>}
+                  </td>
+                  <td>
+                    {cr.doc_summary ? (
+                      <button className="link-btn" style={{ textAlign: 'left' }} onClick={() => setDocCrId(cr.id)}>
+                        <span className={`badge ${cr.doc_summary.missing > 0 ? 'b-red' : cr.doc_summary.mentioned > 0 ? 'b-amber' : 'b-green'}`}>
+                          v{cr.doc_summary.version} · {cr.doc_summary.covered}/{cr.doc_summary.total}
+                        </span>
+                        {cr.doc_summary.missing > 0 && <div className="muted" style={{ fontSize: 11 }}>{cr.doc_summary.missing} missing</div>}
+                      </button>
+                    ) : (
+                      <button className="link-btn muted" style={{ fontSize: 11.5 }} onClick={() => setDocCrId(cr.id)}>
+                        CR doc not uploaded
+                      </button>
+                    )}
                   </td>
                   <td><span className="badge b-blue">{cr.current_node}</span></td>
                   <td>
@@ -249,6 +292,15 @@ export function CrPage({ onOpenSicr, notify }: Props) {
             </div>
           </div>
         </div>
+      )}
+      {docCrId !== null && (
+        <CrDocModal
+          initialCrId={docCrId}
+          canEditConfirm={!!data?.can_upload_doc}
+          onClose={() => setDocCrId(null)}
+          onChanged={() => void load()}
+          notify={notify}
+        />
       )}
     </div>
   )
